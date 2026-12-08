@@ -1967,12 +1967,8 @@ function mountItemForm(container, opts){
     if(mode === 'create'){
       return '<div class="hint dim" style="font-size:11px;margin-top:10px;text-align:center">Atalhos: Ctrl+Enter salva · Ctrl+Shift+Enter salva e cria outro com os mesmos dados</div>';
     } else {
-      return '<div class="actionbar" style="justify-content:space-between;margin-top:14px">' +
-        '<button type="button" class="btn danger" data-role="del">Excluir item</button>' +
-        '<div class="row">' +
-        '<button type="button" class="btn" data-mclose>Cancelar</button>' +
-        '<button type="button" class="btn pri" data-role="save">Salvar alterações</button>' +
-        '</div></div>';
+      /* edição: Excluir / Cancelar / Salvar ficam só no rodapé fixo do modal (evita botões duplicados) */
+      return '';
     }
   }
 
@@ -2463,6 +2459,33 @@ function itemAvail(it,a,b,ov){
   return {free:Math.max(0,min),reason};
 }
 
+/* escolhe (ou cadastra) o contato que vai ficar com os equipamentos após o evento */
+function pickKeepContact({ids,tmpC,count,evName}){
+  return new Promise(res=>{
+    let sel=(ids&&ids.length===1)?ids[0]:'';
+    const m=openModal({title:'Dar baixa e manter em campo',cls:'small',foot:true,noBackdrop:true,body:'',onClose:()=>res('')});
+    m.body.innerHTML='<p class="pre" style="margin:0 0 12px">'+esc(count+' equipamento(s) de “'+evName+'” saem do evento e ficam em campo com o contato escolhido.')+'</p>'+
+      '<div class="field full"><label for="kp-c">Contato responsável *</label><div class="row"><select id="kp-c" style="flex:1;min-width:0"></select><button type="button" class="btn sm blue" data-x="new">+ Novo contato</button></div></div>';
+    m.foot.innerHTML='<button class="btn" data-mclose>Cancelar</button><button class="btn pri" data-x="ok">✓ Dar baixa e manter em campo</button>';
+    const fill=()=>{
+      const all=S.contacts.slice();
+      (ids||[]).concat(sel?[sel]:[]).forEach(id=>{ if(id&&!all.some(c=>c.id===id)&&tmpC.has(id)) all.push(Object.assign({id},tmpC.get(id))); });
+      const lab=c=>'<option value="'+esc(c.id)+'">'+esc(c.name+(c.company?' — '+c.company:''))+'</option>';
+      const evSet=new Set(ids||[]);
+      const evC=(ids||[]).map(id=>all.find(c=>c.id===id)).filter(Boolean);
+      const other=all.filter(c=>!evSet.has(c.id)).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
+      $('#kp-c',m.el).innerHTML='<option value="">— escolher contato —</option>'+(evC.length?'<optgroup label="Contatos do evento">'+evC.map(lab).join('')+'</optgroup>':'')+(other.length?'<optgroup label="Outros contatos">'+other.map(lab).join('')+'</optgroup>':'');
+      $('#kp-c',m.el).value=sel;
+    };
+    fill();
+    m.el.addEventListener('change',e=>{ if(e.target.id==='kp-c') sel=e.target.value; });
+    m.el.addEventListener('click',e=>{
+      const b=e.target.closest('[data-x]'); if(!b) return;
+      if(b.dataset.x==='new'){ openContact(null,{onSaved:(cid,data)=>{ tmpC.set(cid,data); sel=cid; fill(); setTimeout(fill,250); }}); }
+      else if(b.dataset.x==='ok'){ if(!sel){ toast('Escolha ou cadastre o contato responsável','warn'); return; } res(sel); m.close(); }
+    });
+  });
+}
 function openEvent(id,presetDate){
   const src=id?S.events.find(e=>e.id===id):null;
   if(id&&!src){ toast('Evento não encontrado','warn'); return; }
@@ -2589,8 +2612,9 @@ function openEvent(id,presetDate){
   const renderCk=()=>{
     const box=$('#ev-ck',m.el), rows=draft.alloc.map(a=>({a,it:S.itemsById.get(a.itemId)})), on=(id,k)=>!!(draft.check[id]&&draft.check[id][k]);
     const head='<div class="h3" style="margin-top:0">Checklist da equipe</div>';
+    const canKeep=!isNew&&draft.status!=='cancelado'&&draft.end<todayISO()&&rows.some(r=>r.it&&!on(r.a.itemId,'r'));
     if(!rows.length){ box.innerHTML=head+'<div class="dim" style="font-size:13px">Separe itens do inventário para montar o checklist.</div>'; return; }
-    box.innerHTML=head+'<div class="chips" style="margin-bottom:8px"><span class="lbl" style="align-self:center">Marcar todos:</span>'+CK.map(([k,n])=>'<button type="button" class="chip'+(rows.every(r=>on(r.a.itemId,k))?' on':'')+'" data-e="ckall" data-k="'+k+'">'+n+'</button>').join('')+'<button type="button" class="btn sm pri" data-e="baixa-all" style="margin-left:auto">✓ Devolver tudo (Dar baixa)</button></div>'+
+    box.innerHTML=head+'<div class="chips" style="margin-bottom:8px"><span class="lbl" style="align-self:center">Marcar todos:</span>'+CK.map(([k,n])=>'<button type="button" class="chip'+(rows.every(r=>on(r.a.itemId,k))?' on':'')+'" data-e="ckall" data-k="'+k+'">'+n+'</button>').join('')+(canKeep?'<button type="button" class="btn sm blue" data-e="baixa-campo" style="margin-left:auto" title="Dá baixa no evento e deixa os equipamentos em campo com o contato responsável (monitor)">🎒 Dar baixa e manter em campo</button>':'')+'<button type="button" class="btn sm pri" data-e="baixa-all" style="margin-left:'+(canKeep?'0':'auto')+'">✓ Devolver tudo (Dar baixa)</button></div>'+
       rows.map(({a,it})=>'<div class="arow" style="grid-template-columns:1fr"><div style="min-width:0"><b>'+esc(it?it.name:'(item removido)')+(num(a.qty)>1?' × '+num(a.qty):'')+'</b><div class="chips" style="margin-top:4px">'+CK.map(([k,n])=>'<button type="button" class="chip'+(on(a.itemId,k)?' on':'')+'" data-e="ck" data-id="'+esc(a.itemId)+'" data-k="'+k+'">'+n+'</button>').join('')+'<button type="button" class="chip" style="border-color:var(--red);'+(on(a.itemId,'d')?'background:var(--red);color:#000':'color:var(--red)')+'" data-e="ck" data-id="'+esc(a.itemId)+'" data-k="d">⚠ Defeito</button></div></div></div>').join('');
   };
   const renderAll=()=>{ renderPlan(); renderSum(); renderQuick(); renderPick(); };
@@ -2633,6 +2657,7 @@ function openEvent(id,presetDate){
     else if(a==='ck'){ const c=draft.check[b.dataset.id]=draft.check[b.dataset.id]||{}, k=b.dataset.k; if(c[k]) delete c[k]; else c[k]=k==='d'?1:Date.now(); ctx.dirty=true; renderCk(); }
     else if(a==='ckall'){ const k=b.dataset.k, all=draft.alloc.every(x=>draft.check[x.itemId]&&draft.check[x.itemId][k]); draft.alloc.forEach(x=>{ const c=draft.check[x.itemId]=draft.check[x.itemId]||{}; if(all) delete c[k]; else if(!c[k]) c[k]=Date.now(); }); ctx.dirty=true; renderCk(); }
     else if(a==='baixa-all'){ const now=Date.now(); draft.alloc.forEach(x=>{ const c=draft.check[x.itemId]=draft.check[x.itemId]||{}; c.r=now; }); draft.check._returned=now; ctx.dirty=true; renderCk(); toast('Baixa registrada para todos os itens!'); }
+    else if(a==='baixa-campo') baixaEmCampo();
     else if(a==='padd'){
       const n=$('#pl-n',m.el), q=Math.max(1,Math.floor(num($('#pl-q',m.el).value))), label=n.value.trim();
       if(!label){ toast('Digite o que vai precisar','warn'); n.focus(); return; }
@@ -2678,7 +2703,29 @@ function openEvent(id,presetDate){
       try{ await runBatch(bt=>bt.delete(db.collection(COL.events).doc(draft.id))); ctx.dirty=false; toast('Evento excluído'); m.close(); }catch(err){handleWriteError(err);}
     }
   });
-  async function saveEvent(){
+  /* Dar baixa no evento e deixar os equipamentos pendentes em campo com o contato responsável (usa o mesmo registro "Em campo" já existente) */
+  async function baixaEmCampo(){
+    if(ctx.saving) return;
+    const pend=draft.alloc.filter(a=>num(a.qty)>0&&S.itemsById.has(a.itemId)&&!(draft.check[a.itemId]&&draft.check[a.itemId].r));
+    if(!pend.length){ toast('Não há equipamentos pendentes de baixa','warn'); return; }
+    const total=pend.reduce((sum,a)=>sum+Math.floor(num(a.qty)),0);
+    const cid=await pickKeepContact({ids:draft.contacts.map(c=>c.contactId).filter(Boolean),tmpC:ctx.tmpC,count:total,evName:draft.name||'Evento'});
+    if(!cid) return;
+    const now=Date.now(), today=todayISO(), evName=String(draft.name||'Evento').trim();
+    const prevCheck=clone(draft.check);
+    pend.forEach(a=>{ const c=draft.check[a.itemId]=draft.check[a.itemId]||{}; c.r=now; });
+    draft.check._returned=now;
+    const cn=(cInfo(cid)||{}).name||'o contato';
+    await saveEvent(bt=>{
+      pend.forEach(a=>{
+        const it=S.itemsById.get(a.itemId); if(!it) return;
+        const h={id:Math.random().toString(36).slice(2,10),kind:'em_campo',contactId:cid,qty:Math.max(1,Math.floor(num(a.qty))||1),from:today,until:'',date:'',price:'',note:'Pós-evento: '+evName,returnedOn:'',createdAt:now};
+        bt.update(db.collection(COL.items).doc(a.itemId),{holdings:clean((it.holdings||[]).concat([h])),updatedAt:now});
+      });
+    },'Baixa feita: '+total+' un. ficaram em campo com '+cn);
+    if(m.el.isConnected){ draft.check=prevCheck; renderCk(); }   /* não salvou: desfaz a marcação */
+  }
+  async function saveEvent(extra,okMsg){
     if(ctx.saving) return;
     const name=String(draft.name||'').trim();
     if(!name){ toast('Informe o nome do evento','warn'); $('#ev-name',m.el).focus(); return; }
@@ -2696,8 +2743,8 @@ function openEvent(id,presetDate){
         check:Object.fromEntries(draft.alloc.filter(a=>draft.check[a.itemId]&&Object.keys(draft.check[a.itemId]).length).map(a=>[a.itemId,draft.check[a.itemId]])),
         contacts:draft.contacts.filter(c=>c.contactId).map(c=>({contactId:c.contactId,role:String(c.role||'').trim()})),updatedAt:now};
       if(isNew) data.createdAt=now;
-      await runBatch(bt=>bt.set(db.collection(COL.events).doc(draft.id),clean(data),{merge:true}));
-      ctx.dirty=false; toast(isNew?'Evento criado':'Evento salvo'); m.close();
+      await runBatch(bt=>{ bt.set(db.collection(COL.events).doc(draft.id),clean(data),{merge:true}); if(typeof extra==='function') extra(bt); });
+      ctx.dirty=false; toast(okMsg||(isNew?'Evento criado':'Evento salvo')); m.close();
     }catch(err){ handleWriteError(err); ctx.saving=false; $$('.sheet-foot .btn',m.el).forEach(x=>x.disabled=false); }
   }
   setTimeout(()=>{ if(isNew){ const i=$('#ev-name',m.el); if(i&&!matchMedia('(pointer:coarse)').matches) i.focus(); } },50);
