@@ -745,13 +745,13 @@ function reservedFor(itemId,d,ov){
   return sum;
 }
 function dayStats(items,d,ov){
-  let T=0,U=0,L=0,R=0,F=0;
+  let T=0,U=0,L=0,C=0,R=0,F=0;   /* L = fora com terceiros (alugados + em campo); C = só os em campo */
   for(const it of items){
     const tot=totalQty(it), b=usableBase(it,d), rent=Math.min(rentedOn(it,d),b), us=b-rent, used=Math.min(reservedFor(it.id,d,ov),us);
-    T+=tot; U+=tot-b; L+=rent; R+=used; F+=us-used;
+    T+=tot; U+=tot-b; L+=rent; C+=Math.min(heldOn(it,d,true),rent); R+=used; F+=us-used;
   }
   const vrItems = items.filter(isVR);
-  if(vrItems.length > 0){
+  if(vrItems.length > 0 && !(ov && ov.noGeneric)){
     const genVR = genericVRReserved(d, ov);
     if(genVR > 0){
       const allVRTotal = S.items.filter(isVR).reduce((s,i)=>s+totalQty(i),0);
@@ -760,10 +760,10 @@ function dayStats(items,d,ov){
       const share = Math.round(genVR * ratio);
       const take = Math.min(F, share);
       F -= take;
-      R += share;
+      R += take;   /* nunca conta mais "em eventos" do que existe livre (o excedente é déficit, avisado nos eventos) */
     }
   }
-  return {T,U,L,R,F};
+  return {T,U,L,C,A:L-C,R,F};
 }
 /* pior dia do intervalo (o que tem menos itens livres) */
 function rangeStats(items,a,b,ov){
@@ -1226,7 +1226,7 @@ function asciiBar(F,R,U,T,w){
   }
   return '<span class="bf">'+'█'.repeat(f)+'</span><span class="br">'+'▓'.repeat(r)+'</span><span class="bu">'+'▒'.repeat(u)+'</span>';
 }
-const LEGEND='<div class="legend"><span><span class="bf">█</span> livre</span><span><span class="br">▓</span> em eventos</span><span><span class="bu">▒</span> fora de uso / alugado</span></div>';
+const LEGEND='<div class="legend"><span><span class="bf">█</span> livre</span><span><span class="br">▓</span> em eventos</span><span><span class="bu">▒</span> fora de uso / alugado / em campo</span></div>';
 /* registros de aluguel/venda de todos os itens (inclusive os já vendidos) */
 function holdRecords(kind){
   const out=[];
@@ -2770,7 +2770,7 @@ function renderContatos(){
   const box=$('#ct-list');
   if(S.contactsError){ box.innerHTML='<div class="empty"><b class="bad">Não foi possível ler os contatos</b>'+(S.contactsError==='permission-denied'?'Falta liberar a coleção <code>vrm_contacts</code> nas regras do Firebase.<br><br><button class="btn pri" data-act="rules">Ver como liberar</button>':'Erro: '+esc(S.contactsError))+'</div>'; $('#ct-chips').innerHTML=''; return; }
   if(!S.loaded.contacts){ box.innerHTML='<div class="empty"><b>Carregando…</b></div>'; return; }
-  const withEq=S.contacts.filter(c=>contactRecs(c.id).some(r=>r.h.kind==='alugado'&&!r.h.returnedOn));
+  const withEq=S.contacts.filter(c=>contactRecs(c.id).some(r=>(r.h.kind==='alugado'||r.h.kind==='em_campo'||r.h.kind==='campo')&&!r.h.returnedOn));
   const roles=new Map(); S.contacts.forEach(c=>(c.roles||[]).forEach(r=>{const k=r.toLowerCase(); if(!roles.has(k)) roles.set(k,{name:r,n:0}); roles.get(k).n++;}));
   const rl=Array.from(roles.values()).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
   if(S.ui.crole!=='all'&&S.ui.crole!=='__equip'&&!roles.has(S.ui.crole.toLowerCase())) S.ui.crole='all';
@@ -2787,11 +2787,12 @@ function renderContatos(){
   }).sort((a,b)=>a.name.localeCompare(b.name,'pt'));
   if(!list.length){ box.innerHTML='<div class="empty"><b>Nenhum contato encontrado</b>Ajuste a busca ou o filtro.</div>'; return; }
   box.innerHTML='<div class="dim" style="font-size:12px;margin-bottom:8px">'+list.length+' contato(s)</div>'+list.map(c=>{
-    const recs=contactRecs(c.id), out=recs.filter(r=>r.h.kind==='alugado'&&!r.h.returnedOn), bought=recs.filter(r=>r.h.kind==='vendido');
+    const recs=contactRecs(c.id), out=recs.filter(r=>r.h.kind==='alugado'&&!r.h.returnedOn), fieldH=recs.filter(r=>(r.h.kind==='em_campo'||r.h.kind==='campo')&&!r.h.returnedOn), bought=recs.filter(r=>r.h.kind==='vendido');
+    const fieldN=fieldH.reduce((s,r)=>s+holdQty(r.h),0), fieldLate=fieldH.some(r=>isOverdue(r.h));
     const outN=out.reduce((s,r)=>s+holdQty(r.h),0), boughtN=bought.reduce((s,r)=>s+holdQty(r.h),0), late=out.some(r=>isOverdue(r.h));
     return '<button class="irow" data-act="open-contact" data-id="'+esc(c.id)+'"><span class="thumb ini">'+esc(initials(c.name))+'</span>'+
       '<span class="imain"><b>'+esc(c.name)+'</b><small>'+esc([c.company,c.phone].filter(Boolean).join(' · ')||'—')+'</small>'+((c.roles||[]).length?'<span class="tagline">'+c.roles.map(r=>'<span class="tag">'+esc(r)+'</span>').join('')+'</span>':'')+'</span>'+
-      '<span class="imeta">'+(outN?'<span class="badge '+(late?'st-cancelado':'st-alugado')+'">'+outN+' alugado(s)'+(late?' · atrasado':'')+'</span>':'')+(boughtN?'<span class="badge st-vendido">'+boughtN+' comprado(s)</span>':'')+'</span></button>';
+      '<span class="imeta">'+(fieldN?'<span class="badge '+(fieldLate?'st-cancelado':'st-planejado')+'">'+fieldN+' em campo'+(fieldLate?' · atrasado':'')+'</span>':'')+(outN?'<span class="badge '+(late?'st-cancelado':'st-alugado')+'">'+outN+' alugado(s)'+(late?' · atrasado':'')+'</span>':'')+(boughtN?'<span class="badge st-vendido">'+boughtN+' comprado(s)</span>':'')+'</span></button>';
   }).join('');
 }
 
@@ -2884,12 +2885,12 @@ function renderContactView(m){
   const addr=contactAddress(c), ph=digits(c.phone), wa=ph?(ph.length<=11?'55'+ph:ph):'';
   const links=(ph?'<a class="btn sm" href="tel:'+esc(String(c.phone).replace(/[^\d+]/g,''))+'">Ligar</a>':'')+(wa?'<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/'+wa+'">WhatsApp</a>':'')+(c.email?'<a class="btn sm" href="mailto:'+esc(c.email)+'">E-mail</a>':'')+(addr?'<a class="btn sm" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(addr.replace(/ · /g,', '))+'">Mapa</a>':'');
   const kv=CONTACT_FIELDS.filter(f=>f.sec!=='Endereço'&&f.key!=='name'&&f.key!=='notes'&&String(c[f.key]||'').trim()).map(f=>'<div><span>'+esc(f.label)+'</span><b>'+esc(c[f.key])+'</b></div>').join('')+(addr?'<div style="grid-column:1/-1"><span>Endereço</span><b>'+esc(addr)+'</b></div>':'');
-  const recs=contactRecs(c.id), rank=r=>(r.h.kind==='alugado'&&!r.h.returnedOn)?0:1;
+  const recs=contactRecs(c.id), rank=r=>((r.h.kind==='alugado'||r.h.kind==='em_campo'||r.h.kind==='campo')&&!r.h.returnedOn)?0:1;
   const now=recs.filter(r=>rank(r)===0).sort((a,b)=>(a.h.until||'9999').localeCompare(b.h.until||'9999'));
   const hist=recs.filter(r=>rank(r)===1).sort((a,b)=>(b.h.returnedOn||b.h.date||b.h.from||'').localeCompare(a.h.returnedOn||a.h.date||a.h.from||''));
   const row=({it,h})=>{
-    const sold=h.kind==='vendido', active=!sold&&!h.returnedOn, late=isOverdue(h);
-    const title=sold?'<span class="badge st-vendido">Vendido</span>':active?'<span class="badge '+(late?'st-cancelado':'st-alugado')+'">'+(late?'Atrasado':'Alugado')+'</span>':'<span class="badge st-baixado">Devolvido</span>';
+    const sold=h.kind==='vendido', active=!sold&&!h.returnedOn, late=isOverdue(h), fld=h.kind==='em_campo'||h.kind==='campo';
+    const title=sold?'<span class="badge st-vendido">Vendido</span>':active?'<span class="badge '+(late?'st-cancelado':(fld?'st-planejado':'st-alugado'))+'">'+(late?'Atrasado':(fld?'Em campo':'Alugado'))+'</span>':'<span class="badge st-baixado">Devolvido</span>';
     const info=[sold?(h.date?fmtDate(h.date):''):rentLine(h),h.returnedOn?'devolvido em '+fmtDate(h.returnedOn):'',(h.price!==''&&h.price!=null&&num(h.price))?money(h.price):'',h.note||''].filter(Boolean).join(' · ');
     const ids=' data-item="'+esc(it.id)+'" data-hid="'+esc(h.id)+'"';
     const acts=active?'<button class="btn sm" data-act="h-return"'+ids+'>Devolvido</button><button class="btn sm ghost" data-act="h-extend"'+ids+'>Prazo</button><button class="btn sm danger" data-act="h-del"'+ids+' aria-label="Remover registro">✕</button>':'<button class="btn sm danger" data-act="h-del"'+ids+'>'+(sold?'Desfazer venda':'✕')+'</button>';
@@ -2902,8 +2903,8 @@ function renderContactView(m){
     (kv?'<div class="kv">'+kv+'</div>':'<div class="dim">Sem dados de contato preenchidos.</div>')+
     (c.notes?'<div class="h3">Observações</div><div class="pre">'+esc(c.notes)+'</div>':'')+
     '<div class="h3">Equipamentos com este contato'+(now.length?' · '+now.reduce((s,r)=>s+holdQty(r.h),0)+' un.':'')+'</div>'+
-    '<div class="row" style="margin-bottom:8px"><button class="btn sm blue" data-act="cv-move" data-kind="alugado">+ Alugar</button><button class="btn sm blue" data-act="cv-move" data-kind="vendido">+ Vender</button></div>'+
-    (now.length?now.map(row).join(''):'<div class="dim">Nada alugado no momento.</div>')+
+    '<div class="row" style="margin-bottom:8px"><button class="btn sm blue" data-act="cv-move" data-kind="em_campo">+ Em campo</button><button class="btn sm blue" data-act="cv-move" data-kind="alugado">+ Alugar</button><button class="btn sm blue" data-act="cv-move" data-kind="vendido">+ Vender</button></div>'+
+    (now.length?now.map(row).join(''):'<div class="dim">Nada alugado ou em campo no momento.</div>')+
     (hist.length?'<div class="h3">Histórico (devolvidos e vendidos) · '+hist.length+'</div>'+hist.map(row).join(''):'')+
     '<div class="h3">Eventos'+(evs.length?' · '+evs.length:'')+'</div>'+
     (evs.length?evs.map(ev=>{ const role=(ev.contacts.find(x=>x.contactId===c.id)||{}).role; return '<button class="erow" style="margin-top:6px" data-act="open-event" data-id="'+esc(ev.id)+'"><span class="edate"><b>'+fmtShort(ev.start)+'</b><small>'+(ev.end!==ev.start?'até '+fmtShort(ev.end):ev.start.slice(0,4))+'</small></span><span class="emain"><b>'+esc(ev.name)+'</b><small>'+esc(role||'sem função definida')+'</small></span><span class="emeta"><span class="badge st-'+ev.status+'">'+esc(label(EV_STATUS,ev.status))+'</span></span></button>'; }).join(''):'<div class="dim">Não está ligado a nenhum evento.</div>');
@@ -3654,7 +3655,7 @@ function kAlerts(){
   S.events.filter(e=>e.end>=t&&e.status!=='cancelado'&&planIssues(e).length).slice(0,3).forEach(e=>o.push('<span class="red">⚠ FALTA em '+esc(e.name)+': '+esc(planIssues(e).map(issTxt).join(', '))+'</span>'));
   const nr=S.events.filter(e=>e.end<t&&e.status!=='cancelado'&&e.check&&Object.keys(e.check).length&&ckStats(e).r<ckStats(e).n);
   if(nr.length) o.push('<span class="red">↩ '+nr.length+' evento(s) com devolução pendente</span>');
-  const late=holdRecords('alugado').filter(x=>isOverdue(x.h));
+  const late=holdRecords('alugado').concat(holdRecords('em_campo')).filter(x=>isOverdue(x.h));
   if(late.length) o.push('<span class="red">⚠ '+late.length+' devolução(ões) atrasada(s): '+esc(Array.from(new Set(late.map(x=>contactName(x.h.contactId)))).slice(0,3).join(', '))+'</span>');
   const off=S.items.filter(i=>i.status==='manutencao'||i.status==='danificado').length;
   if(off) o.push('<span>'+off+' item(ns) fora de uso (manutenção/danificado)</span>');
@@ -3694,17 +3695,21 @@ function kEventos(){
 }
 function kEquip(){
   const sc=kScope(),items=scopeItems(sc),t=todayISO(),a=K.date||t,st=dayStats(items,a);
-  const gr=groupsOf(items).map(g=>({g,s:dayStats(g.items,a)})).map(({g,s})=>'<div class="k-g'+(s.F===0?' z':s.T&&s.F/s.T<=.25?' l':'')+'"><div class="k-gt"><b>'+esc(g.key)+'</b><span class="k-gf '+(s.F===0?'bad':'good')+'">'+s.F+'<small>/'+s.T+' livres</small></span></div><div class="bar">'+asciiBar(s.F,s.R,s.U+s.L,s.T,18)+'</div><small>em eventos '+s.R+' · fora de uso '+s.U+(s.L?' · alugados '+s.L:'')+'</small></div>').join('');
-  const by=new Map(); holdRecords('alugado').forEach(x=>{const k=x.h.contactId||'?'; if(!by.has(k)) by.set(k,[]); by.get(k).push(x);});
+  const gr=groupsOf(items).map(g=>({g,s:dayStats(g.items,a,{noGeneric:true})})).map(({g,s})=>'<div class="k-g'+(s.F===0?' z':s.T&&s.F/s.T<=.25?' l':'')+'"><div class="k-gt"><b>'+esc(g.key)+'</b><span class="k-gf '+(s.F===0?'bad':'good')+'">'+s.F+'<small>/'+s.T+' livres</small></span></div><div class="bar">'+asciiBar(s.F,s.R,s.U+s.L,s.T,18)+'</div><small>em eventos '+s.R+' · fora de uso '+s.U+(s.A?' · alugados '+s.A:'')+(s.C?' · em campo '+s.C:'')+'</small></div>').join('');
+  /* reservas de VR sem aparelho definido (já entram em "em eventos" lá em cima, mas não pertencem a nenhum modelo) */
+  const vrs=items.filter(isVR); let gen=0;
+  if(vrs.length){ const allV=S.items.filter(isVR).reduce((n,i)=>n+totalQty(i),0), curV=vrs.reduce((n,i)=>n+totalQty(i),0); gen=Math.round(genericVRReserved(a)*(allV?curV/allV:1)); }
+  const inSc=new Set(items.map(i=>i.id)), by=new Map();
+  holdRecords('alugado').concat(holdRecords('em_campo')).filter(x=>inSc.has(x.it.id)).forEach(x=>{const k=x.h.contactId||'?'; if(!by.has(k)) by.set(k,[]); by.get(k).push(x);});
   const rent=by.size?Array.from(by,([cid,list])=>{
-    const gm=new Map(); list.forEach(({it,h})=>gm.set(groupKey(it),(gm.get(groupKey(it))||0)+holdQty(h)));
-    const late=list.some(x=>isOverdue(x.h)),u=list.map(x=>x.h.until).filter(Boolean).sort();
-    return '<div class="k-rent'+(late?' bad':'')+'"><b>'+esc(contactName(cid))+'</b><span>'+esc(Array.from(gm,([k,n])=>n+'× '+k).join(' · '))+'</span><span class="'+(late?'bad':'dim')+'">'+(late?'⚠ ATRASADO · ':'')+(u.length?'até '+fmtShort(u[u.length-1]):'sem prazo')+'</span></div>';
-  }).join(''):'<div class="empty">Nada alugado no momento</div>';
+    const line=(isC)=>{ const gm=new Map(); list.filter(x=>(x.h.kind==='em_campo'||x.h.kind==='campo')===isC).forEach(({it,h})=>gm.set(groupKey(it),(gm.get(groupKey(it))||0)+holdQty(h))); return gm.size?'<span><b>'+(isC?'EM CAMPO':'ALUGADO')+':</b> '+esc(Array.from(gm,([k,n])=>n+'× '+k).join(' · '))+'</span>':''; };
+    const late=list.some(x=>isOverdue(x.h)),u=list.map(x=>x.h.until).filter(Boolean).sort(), semPrazo=list.some(x=>!x.h.until);
+    return '<div class="k-rent'+(late?' bad':'')+'"><b>'+esc(contactName(cid))+'</b>'+line(true)+line(false)+'<span class="'+(late?'bad':'dim')+'">'+(late?'⚠ ATRASADO · ':'')+(u.length?'até '+fmtShort(u[u.length-1])+(semPrazo?' (e itens sem prazo)':''):'sem prazo')+'</span></div>';
+  }).join(''):'<div class="empty">Nada alugado ou em campo no momento</div>';
   return '<div class="k-col"><div class="k-card fit"><div class="k-h"><span>'+(sc==='vr'?'VRs META QUEST LIVRES':'DISPONIBILIDADE')+' · '+(a===t?'HOJE':fmtDate(a))+'</span></div><div class="k-big">'+st.F+'<small> livres de '+st.T+'</small></div><div class="bar" style="font-size:1.5em;margin:.3em 0">'+asciiBar(st.F,st.R,st.U+st.L,st.T,28)+'</div>'+LEGEND+
-    '<div class="k-trio"><div><b>'+st.R+'</b>em eventos</div><div><b>'+st.L+'</b>alugados</div><div><b>'+st.U+'</b>fora de uso</div></div>'+kDayEvs(a)+'</div>'+
+    '<div class="k-trio"><div><b>'+st.R+'</b>em eventos</div><div><b>'+st.A+'</b>alugados</div><div><b>'+st.C+'</b>em campo</div><div><b>'+st.U+'</b>fora de uso</div></div>'+(gen?'<small class="dim" style="display:block;margin-top:.4em">🥽 '+gen+' VR reservado(s) em eventos sem aparelho definido (já contam em “em eventos”)</small>':'')+kDayEvs(a)+'</div>'+
     '<div class="k-card"><div class="k-h"><span>POR MODELO</span></div><div class="k-sc" data-ks="gr"><div class="k-groups">'+(gr||'<div class="empty">Nada nesta categoria.</div>')+'</div></div></div></div>'+
-    '<div class="k-col">'+kCalCard('equip',items)+'<div class="k-card"><div class="k-h"><span>COM TERCEIROS</span><small class="dim">alugados agora</small></div><div class="k-sc" data-ks="rt">'+rent+'</div></div></div>';
+    '<div class="k-col">'+kCalCard('equip',items)+'<div class="k-card"><div class="k-h"><span>COM TERCEIROS</span><small class="dim">alugados e em campo agora</small></div><div class="k-sc" data-ks="rt">'+rent+'</div></div></div>';
 }
 function kRender(){
   if(!K.on) return; K.cf=new Map();
