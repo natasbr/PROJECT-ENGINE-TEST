@@ -1177,11 +1177,35 @@ function showRulesHelp(){
   m.foot.innerHTML='<button class="btn" data-mclose>Fechar</button><button class="btn pri" data-x="copy">Copiar regras</button>';
   m.el.addEventListener('click',e=>{if(e.target.closest('[data-x="copy"]')) copyText(rulesText(),'Regras copiadas');});
 }
-function exportBackup(){
+function backupJSON(){
   const data={app:'vr-estoque',exportedAt:new Date().toISOString(),items:S.all.map(({id,...r})=>Object.assign({id},r)),events:S.events.map(e=>{const {_m,...r}=e;return r;}),contacts:S.contacts.map(({id,...r})=>Object.assign({id},r))};
-  const b=new Blob([JSON.stringify(data,null,1)],{type:'application/json'}), a=document.createElement('a');
-  a.href=URL.createObjectURL(b); a.download='vr-estoque-backup-'+todayISO()+'.json'; document.body.appendChild(a); a.click();
-  setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
+  /* tolera Map/Set/datas do Firestore para o JSON nunca falhar */
+  const fix=(k,v)=>v instanceof Map?Object.fromEntries(v):v instanceof Set?Array.from(v):(v&&typeof v==='object'&&typeof v.toDate==='function')?v.toDate().toISOString():v;
+  return {text:JSON.stringify(data,fix,1),n:{items:data.items.length,events:data.events.length,contacts:data.contacts.length}};
+}
+async function exportBackup(){
+  let bk;
+  try{ bk=backupJSON(); }catch(err){ console.error('backup:',err); toast('Não foi possível gerar o backup: '+(err&&err.message||err),'err',5000); return; }
+  const name='vr-estoque-backup-'+todayISO()+'.json', info=bk.n.items+' itens · '+bk.n.events+' eventos · '+bk.n.contacts+' contatos';
+  try{
+    const file=new File([bk.text],name,{type:'application/json'});
+    const ios=/iP(ad|hone|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+    /* iPhone/iPad não baixam arquivo por link: abre a folha de compartilhar ("Salvar em Arquivos") */
+    if(ios&&navigator.canShare&&navigator.canShare({files:[file]})){
+      try{ await navigator.share({files:[file],title:name}); toast('Backup pronto ('+info+')'); return; }
+      catch(e){ if(e&&e.name==='AbortError') return; }
+    }
+    const url=URL.createObjectURL(file), a=document.createElement('a');
+    a.href=url; a.download=name; a.rel='noopener'; a.style.display='none'; document.body.appendChild(a); a.click();
+    setTimeout(()=>{ a.remove(); URL.revokeObjectURL(url); },60000);   /* antes liberava em 0,5 s e o navegador cancelava o download */
+    toast('Backup baixado ('+info+')');
+  }catch(err){
+    console.error('backup:',err);
+    const m=openModal({title:'Backup (JSON)',cls:'',foot:true,body:'<p class="dim" style="margin:0 0 8px">Não foi possível baixar o arquivo neste aparelho. Copie o texto abaixo e cole num arquivo .json.</p><textarea id="bk-t" readonly style="width:100%;height:260px;font-family:monospace;font-size:12px"></textarea>'});
+    $('#bk-t',m.el).value=bk.text;
+    m.foot.innerHTML='<button class="btn" data-mclose>Fechar</button><button class="btn pri" data-x="bk-copy">Copiar tudo</button>';
+    m.el.addEventListener('click',e=>{ if(e.target.closest('[data-x="bk-copy"]')) copyText(bk.text,'Backup copiado'); });
+  }
 }
 function openSettings(){
   const m=openModal({title:'Configurações',cls:'',foot:true,body:
